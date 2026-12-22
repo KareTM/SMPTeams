@@ -3,10 +3,13 @@ package kare.smpteams;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
 
 public class TabComplete implements TabCompleter {
     List<String> arg = new ArrayList<>();
@@ -22,7 +25,9 @@ public class TabComplete implements TabCompleter {
             arg.add("help");
             arg.add(invite);
             arg.add("join");
+            arg.add("decline");
             arg.add(kick);
+            arg.add("transfer");
             arg.add("leave");
             arg.add("list");
             arg.add("perms");
@@ -41,7 +46,24 @@ public class TabComplete implements TabCompleter {
             }
             return result;
         } else {
-            if (args[0].equals(invite) || args[0].equals(kick))
+            if (args.length == 2 && (args[0].equals(kick) || args[0].equals("transfer"))) {
+                if (!(sender instanceof Player player)) {
+                    return List.of();
+                }
+                Teams team = SMPTeams.getInstance().getPlayerTeam(player.getUniqueId());
+                if (team == null) {
+                    return List.of();
+                }
+                String prefix = args[1].toLowerCase(Locale.ROOT);
+                return team.getPlayers().stream()
+                        .map(UUID::fromString)
+                        .filter(id -> !id.equals(player.getUniqueId()))
+                        .map(kare.smpteams.Command::memberName)
+                        .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(prefix))
+                        .sorted(String.CASE_INSENSITIVE_ORDER)
+                        .toList();
+            }
+            if (args[0].equals(invite))
                 return null;
             if (args[0].equals("perms")) {
                 arg.clear();

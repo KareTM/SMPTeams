@@ -9,13 +9,15 @@ import java.util.List;
 import java.util.UUID;
 
 public class Teams implements Serializable{
+    private static final long serialVersionUID = 6729106857305317379L;
+
     String owner;
     String name;
     long color;
     ArrayList<String> players = new ArrayList<>();
     ArrayList<String> canInvite = new ArrayList<>();
     ArrayList<String> canKick = new ArrayList<>();
-    transient ArrayList<String> invited;
+    private ArrayList<String> invited;
 
     Teams(UUID owner, String name, long color){
         this.owner = owner.toString();
@@ -24,19 +26,15 @@ public class Teams implements Serializable{
         this.invited = new ArrayList<>();
     }
 
-    public void addPlayer(UUID p) {
-        if (invited == null)
-            invited = new ArrayList<>();
-        var pstring = p.toString();
-        if (invited.contains(pstring)) {
-            players.add(pstring);
-            invited.remove(pstring);
+    public synchronized void addPlayer(UUID p) {
+        if (declineInvite(p)) {
+            players.add(p.toString());
         }
     }
 
 
-    public List<String> getPlayers() {
-        return players;
+    public synchronized List<String> getPlayers() {
+        return List.copyOf(players);
     }
 
     public void setCanInvite(UUID p) {
@@ -58,10 +56,12 @@ public class Teams implements Serializable{
     public void invitePlayer(UUID p) {
         if (invited == null)
             invited = new ArrayList<>();
-        invited.add(p.toString());
+        if (!invitedPlayer(p)) {
+            invited.add(p.toString());
+        }
     }
 
-    public boolean containsPlayer(UUID p) {
+    public synchronized boolean containsPlayer(UUID p) {
         var pstring = p.toString();
         return pstring.equals(owner) || players.contains(pstring);
     }
@@ -77,20 +77,31 @@ public class Teams implements Serializable{
 
 
     public boolean invitedPlayer(UUID p) {
-        if (invited == null)
-            invited = new ArrayList<>();
-        return invited.contains(p.toString());
+        return invited != null && invited.contains(p.toString());
     }
 
-    public void removePlayer(UUID p) {
+    boolean declineInvite(UUID p) {
+        return invited != null && invited.remove(p.toString());
+    }
+
+    public synchronized void removePlayer(UUID p) {
         players.remove(p.toString());
     }
 
-    public boolean disband() {
+    synchronized void transferOwnership(UUID successor) {
+        int position = players.indexOf(successor.toString());
+        if (position < 0) {
+            throw new IllegalArgumentException("The new owner must be a team member");
+        }
+        players.set(position, owner);
+        owner = successor.toString();
+    }
+
+    public synchronized boolean disband() {
         return players.isEmpty();
     }
 
-    public Audience getAudience() {
+    public synchronized Audience getAudience() {
         List<Audience> audiences = new ArrayList<>();
 
         var own = Bukkit.getPlayer(UUID.fromString(owner));

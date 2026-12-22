@@ -1,102 +1,81 @@
 package kare.smpteams;
 
-import com.google.common.reflect.TypeToken;
-import com.google.gson.Gson;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
+import org.bukkit.Bukkit;
 import org.bukkit.command.CommandExecutor;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.io.*;
-import java.lang.reflect.Type;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.logging.Level;
 
 public final class SMPTeams extends JavaPlugin implements Listener, CommandExecutor {
     ArrayList<Teams> teamsList;
     List<UUID> inTeamChat = new ArrayList<>();
     private static SMPTeams instance;
     private final Command commandInstance = new Command(this);
-    private static final Gson gson = new Gson();
+    private TeamStore teamStore;
 
     public static SMPTeams getInstance() {
         return instance;
     }
 
-    File teamsFile = new File(getDataFolder(), "teams");
-    File teamsJSON = new File(getDataFolder(), "teams.json");
-
     @Override
     public void onEnable() {
-        if (!getDataFolder().exists())
-            getDataFolder().mkdir();
+        var store = new TeamStore(getDataFolder().toPath(), getLogger());
+        try {
+            teamsList = store.load();
+            teamStore = store;
+        } catch (IOException | ClassNotFoundException failure) {
+            getLogger().log(Level.SEVERE, "Could not load team data. SMPTeams will stop to protect the saved teams.", failure);
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         instance = this;
-        getCommand("smpteams").setExecutor(commandInstance);
-        getCommand("smpteams").setTabCompleter(new TabComplete());
-        getCommand("teamchat").setExecutor(commandInstance);
+        Objects.requireNonNull(getCommand("smpteams")).setExecutor(commandInstance);
+        Objects.requireNonNull(getCommand("smpteams")).setTabCompleter(new TabComplete());
+        Objects.requireNonNull(getCommand("teamchat")).setExecutor(commandInstance);
         getServer().getPluginManager().registerEvents(this, this);
-        // Plugin startup logic
-
-        if (teamsJSON.exists() && teamsJSON.length() != 0) {
-            try {
-                var fis = new FileReader(teamsJSON);
-                var jsonReader = gson.newJsonReader(fis);
-
-                Type listType = new TypeToken<ArrayList<Teams>>(){}.getType();
-                teamsList = gson.fromJson(jsonReader, listType);
-
-                fis.close();
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        } else if (teamsFile.exists() && teamsFile.length() != 0) {
-            try {
-                var fis = new FileInputStream(teamsFile);
-                var ois = new ObjectInputStream(fis);
-
-                teamsList = (ArrayList<Teams>) ois.readObject();
-
-                ois.close();
-                fis.close();
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        } else {
-            teamsList = new ArrayList<>();
-        }
     }
 
     @Override
     public void onDisable() {
-        if (!teamsJSON.exists()) {
-            try {
-                teamsJSON.createNewFile();
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
+        if (teamStore != null) {
+            saveTeams();
+            teamStore = null;
         }
+    }
 
+    void saveTeams(CommandSender actor) {
+        if (!saveTeams()) {
+            actor.sendMessage(Component.text("The team change is active, but it could not be saved. Tell a server admin.",
+                    NamedTextColor.RED));
+        }
+    }
+
+    private boolean saveTeams() {
         try {
-            var fos = new FileOutputStream(teamsJSON);
-            var pw = new PrintWriter(fos);
-
-            pw.write(gson.toJson(teamsList));
-
-            pw.close();
-            fos.close();
-        } catch (Exception e) {
-            e.printStackTrace();
+            teamStore.save(teamsList);
+            return true;
+        } catch (IOException failure) {
+            getLogger().log(Level.SEVERE, "Could not save team data.", failure);
+            return false;
         }
     }
 
@@ -110,6 +89,11 @@ public final class SMPTeams extends JavaPlugin implements Listener, CommandExecu
 
     public List<Teams> getTeamsList() {
         return teamsList;
+    }
+
+    /** Whether the player's chat messages go to their team only. */
+    public boolean isInTeamChat(UUID player) {
+        return inTeamChat.contains(player) && getPlayerTeam(player) != null;
     }
 
     public List<UUID> getToggledTeamChat() {
@@ -141,47 +125,66 @@ public final class SMPTeams extends JavaPlugin implements Listener, CommandExecu
                 .clickEvent(message.clickEvent());
     }
 
-   @EventHandler(priority = EventPriority.LOWEST)
-    public void a(AsyncPlayerChatEvent e) {
-        if (!e.isCancelled() && (inTeamChat.contains(e.getPlayer().getUniqueId()) && !e.getFormat().startsWith("awoo"))) {
-            e.setCancelled(true);
+    void sendPublicChat(Teams team, Player sender, Component message, Collection<? extends Audience> viewers) {
+        Audience.audience(viewers).sendMessage(createPublicMessage(team, sender, message));
+        if (PublicChatEvent.getHandlerList().getRegisteredListeners().length == 0) {
+            return;
         }
-    }
 
-    @EventHandler
-    public void onAsyncChatEvent(AsyncChatEvent e) {
-        UUID p = e.getPlayer().getUniqueId();
-        var t = getPlayerTeam(p);
-
-        e.setCancelled(true);
-
-        Audience a;
-
-        var toggleTC = inTeamChat.contains(p);
-        Component msg;
-
-        if (toggleTC && t != null) {
-            a = Audience.audience(t.getAudience(), getServer().getConsoleSender());
-            msg = createTeamMessage(t, e.getPlayer(), e.message());
+        var event = new PublicChatEvent(sender.getUniqueId(), sender.getName(), team == null ? null : team.name, message);
+        var recipients = Set.copyOf(viewers);
+        Runnable publish = () -> {
+            // A filtered audience can omit players even when the message uses the public format.
+            if (recipients.containsAll(getServer().getOnlinePlayers())) {
+                getServer().getPluginManager().callEvent(event);
+            }
+        };
+        if (Bukkit.isPrimaryThread()) {
+            publish.run();
         } else {
-            a = Audience.audience(e.viewers());
-            msg = createPublicMessage(t, e.getPlayer(), e.message());
+            getServer().getScheduler().runTask(this, publish);
         }
-        a.sendMessage(msg);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onAsyncChatEvent(AsyncChatEvent event) {
+        Player sender = event.getPlayer();
+        UUID playerId = sender.getUniqueId();
+        Teams team = getPlayerTeam(playerId);
+        event.setCancelled(true);
+        if (inTeamChat.contains(playerId) && team != null) {
+            Audience.audience(team.getAudience(), getServer().getConsoleSender())
+                    .sendMessage(createTeamMessage(team, sender, event.message()));
+        } else {
+            sendPublicChat(team, sender, event.message(), event.viewers());
+        }
+    }
+
+    public void refreshPlayerListName(Player player) {
+        Teams team = getPlayerTeam(player.getUniqueId());
+        String prefix = team == null ? "" : "[" + team.name + "] ";
+        TextColor color = team == null ? NamedTextColor.WHITE : TextColor.color((int) team.color);
+        var event = new TeamTabListNameEvent(player, Component.text(prefix + player.getName(), color));
+        getServer().getPluginManager().callEvent(event);
+        player.playerListName(event.name());
+    }
+
+    void refreshTeamListNames(Teams team) {
+        for (Player player : getServer().getOnlinePlayers()) {
+            if (team.containsPlayer(player.getUniqueId())) {
+                refreshPlayerListName(player);
+            }
+        }
     }
 
     @EventHandler
-    public void onPlayerJoin(PlayerJoinEvent e) {
-        var p = e.getPlayer();
-        var puid = p.getUniqueId();
-        var t = getPlayerTeam(puid);
-
-        var team = "";
-        if (t != null)
-            team = "[" + t.name + "] ";
-
-        int color = t == null ? Integer.decode("0xFFFFFF") : (int) t.color;
-
-        e.getPlayer().playerListName(Component.text(team + p.getName()).color(TextColor.color(color)));
+    public void onPlayerJoin(PlayerJoinEvent event) {
+        Player player = event.getPlayer();
+        refreshPlayerListName(player);
+        for (Teams pending : teamsList) {
+            if (pending.invitedPlayer(player.getUniqueId())) {
+                player.sendMessage(Command.inviteMessage(pending));
+            }
+        }
     }
 }

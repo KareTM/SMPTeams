@@ -1,9 +1,8 @@
 package kare.smpteams;
 
-import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.format.TextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -82,11 +81,6 @@ public class Command implements CommandExecutor {
                                     .color(NamedTextColor.RED));
                             return true;
                         }
-                        sender.sendMessage(Component.text(args[1] + " has been created.")
-                                .color(NamedTextColor.GREEN));
-
-                        String team = "[" + args[1] + "] ";
-
                         for (Teams t : teamList) {
                             if (t.name.equalsIgnoreCase(args[1])) {
                                 sender.sendMessage(Component.text("A Team with that name already exists.")
@@ -96,8 +90,11 @@ public class Command implements CommandExecutor {
                         }
 
                         int color = Integer.decode(args[2]);
-                        ((Player) sender).playerListName(Component.text(team + sender.getName()).color(TextColor.color(color)));
-                        teamList.add(new Teams(p, args[1], Long.decode(args[2])));
+                        teamList.add(new Teams(p, args[1], color));
+                        plugin.saveTeams(sender);
+                        plugin.refreshPlayerListName((Player) sender);
+                        sender.sendMessage(Component.text(args[1] + " has been created.")
+                                .color(NamedTextColor.GREEN));
                     }
                     return true;
                 case "delete": {
@@ -120,8 +117,9 @@ public class Command implements CommandExecutor {
                         } else {
                             sender.sendMessage(Component.text("Team has been deleted.")
                                     .color(NamedTextColor.GREEN));
-                            ((Player) sender).playerListName(Component.text(sender.getName()).color(NamedTextColor.WHITE));
                             teamList.remove(t);
+                            plugin.saveTeams(sender);
+                            plugin.refreshPlayerListName((Player) sender);
                         }
                     }
                     return true;
@@ -136,7 +134,9 @@ public class Command implements CommandExecutor {
                     sender.sendMessage(Component.text("/t help").color(NamedTextColor.RED));
                     sender.sendMessage(Component.text("/t invite <player>").color(NamedTextColor.RED));
                     sender.sendMessage(Component.text("/t join <team>").color(NamedTextColor.RED));
-                    sender.sendMessage(Component.text("/t kick <player>").color(NamedTextColor.RED));
+                    sender.sendMessage(Component.text("/t decline <team>").color(NamedTextColor.RED));
+                    sender.sendMessage(Component.text("/t kick <member>").color(NamedTextColor.RED));
+                    sender.sendMessage(Component.text("/t transfer <member>").color(NamedTextColor.RED));
                     sender.sendMessage(Component.text("/t leave").color(NamedTextColor.RED));
                     sender.sendMessage(Component.text("/t list").color(NamedTextColor.RED));
                     sender.sendMessage(Component.text("/t perms add/remove invite/kick <player>").color(NamedTextColor.RED));
@@ -164,98 +164,64 @@ public class Command implements CommandExecutor {
                                     sender.sendMessage(Component.text("You can't invite a player that already is in team.")
                                             .color(NamedTextColor.RED));
                             } else {
+                                t.invitePlayer(p);
+                                plugin.saveTeams(sender);
+                                Bukkit.getPlayer(p).sendMessage(inviteMessage(t));
                                 sender.sendMessage(Component.text(args[1] + " has been invited.")
                                         .color(NamedTextColor.GREEN));
-                                Bukkit.getPlayer(p).sendMessage(Component.text("You have been invited to " + t.name + '.')
-                                        .color(NamedTextColor.GREEN));
-                                t.invitePlayer(p);
-
                             }
                         }
                     }
                     return true;
-                case "join":
+                case "join": {
                     if (args.length < 2) {
                         sender.sendMessage(Component.text("Specify which team to join by writing their name.")
                                 .color(NamedTextColor.RED));
-                    } else {
-                        var teamList = SMPTeams.getInstance().getTeamsList();
-                        var p = ((Player) sender).getUniqueId();
-                        var t = plugin.getPlayerTeam(p);
-                        if (t != null) {
-                            sender.sendMessage(Component.text("Already in a Team. Leave current team to join new one.")
-                                    .color(NamedTextColor.RED));
-                            return true;
-                        }
-
-                        for (Teams team : teamList) {
-                            if (team.name.equalsIgnoreCase(args[1])) {
-                                t = team;
-                                break;
-                            }
-                        }
-
-                        if (t == null) {
-                            sender.sendMessage(Component.text("No team with that name exists.")
-                                    .color(NamedTextColor.RED));
-                        } else {
-                            if (!t.invitedPlayer(p)) {
-                                sender.sendMessage(Component.text("You are not invited to that team.")
-                                        .color(NamedTextColor.RED));
-                            } else {
-                                sender.sendMessage(Component.text("You joined " + args[1] + '.')
-                                        .color(NamedTextColor.GREEN));
-                                t.getAudience().sendMessage(Component.text(sender.getName() + " has joined your team.")
-                                        .color(NamedTextColor.GREEN));
-
-                                String team = "[" + t.name + "] ";
-
-                                int color = (int) t.color;
-                                ((Player) sender).playerListName(Component.text(team + sender.getName()).color(TextColor.color(color)));
-                                t.addPlayer(p);
-                            }
-                        }
+                        return true;
                     }
-                    return true;
-                case "kick":
-                    if (args.length < 2) {
-                        sender.sendMessage(Component.text("Specify which player to kick.")
+                    var player = (Player) sender;
+                    UUID playerId = player.getUniqueId();
+                    if (plugin.getPlayerTeam(playerId) != null) {
+                        sender.sendMessage(Component.text("Already in a Team. Leave current team to join new one.")
                                 .color(NamedTextColor.RED));
-                    } else {
-                        var o = ((Player) sender).getUniqueId();
-                        var t = plugin.getPlayerTeam(o);
-                        if (nullOrNoPerms(sender, o, t, false, true)) return true;
-
-                        var p = getUUIDOfPlayer(args[1]);
-
-                        if (p == null) {
-                            sender.sendMessage(Component.text(playerNotOnline)
-                                    .color(NamedTextColor.RED));
-                        } else {
-                            if (p == o) {
-                                sender.sendMessage(Component.text("You can't kick yourself.")
-                                        .color(NamedTextColor.RED));
-                            } else if (!t.containsPlayer(p)) {
-                                sender.sendMessage(Component.text("Player not in your team.")
-                                        .color(NamedTextColor.RED));
-                            } else if (t.owner.equals(p.toString())) {
-                                sender.sendMessage(Component.text("You can't kick the owner.")
-                                        .color(NamedTextColor.RED));
-                            } else {
-                                Bukkit.getPlayer(p).sendMessage(Component.text("You have been kicked from " + t.name + ".")
-                                        .color(NamedTextColor.GREEN));
-                                t.removeCanKick(p);
-                                t.removeCanInvite(p);
-                                t.removePlayer(p);
-                                t.getAudience().sendMessage(Component.text(args[1] + " has been kicked from the team.")
-                                        .color(NamedTextColor.GREEN));
-                                var kicked = Bukkit.getPlayer(p);
-                                kicked.playerListName(Component.text(kicked.getName()).color(NamedTextColor.WHITE));
-                                plugin.getToggledTeamChat().remove(p);
-                            }
-                        }
+                        return true;
                     }
+                    Teams team = findTeam(args[1]);
+                    if (team == null) {
+                        sender.sendMessage(Component.text("No team with that name exists.", NamedTextColor.RED));
+                        return true;
+                    }
+                    if (!team.invitedPlayer(playerId)) {
+                        sender.sendMessage(Component.text("You are not invited to that team.", NamedTextColor.RED));
+                        return true;
+                    }
+
+                    var currentMembers = team.getAudience();
+                    team.addPlayer(playerId);
+                    plugin.saveTeams(sender);
+                    sender.sendMessage(Component.text("You joined " + team.name + '.', NamedTextColor.GREEN));
+                    currentMembers.sendMessage(Component.text(sender.getName() + " has joined your team.", NamedTextColor.GREEN));
+                    plugin.refreshPlayerListName(player);
                     return true;
+                }
+                case "decline": {
+                    if (args.length < 2) {
+                        sender.sendMessage(Component.text("Usage: /t decline <team>", NamedTextColor.RED));
+                        return true;
+                    }
+                    Teams team = findTeam(args[1]);
+                    if (team == null || !team.declineInvite(((Player) sender).getUniqueId())) {
+                        sender.sendMessage(Component.text("You have no pending invitation from that team.", NamedTextColor.RED));
+                        return true;
+                    }
+                    plugin.saveTeams(sender);
+                    sender.sendMessage(Component.text("You declined the invitation to " + team.name + '.', NamedTextColor.YELLOW));
+                    return true;
+                }
+                case "kick":
+                    return kickMember((Player) sender, args);
+                case "transfer":
+                    return transferOwnership((Player) sender, args);
                 case "leave": {
                     var p = ((Player) sender).getUniqueId();
                     var t = plugin.getPlayerTeam(p);
@@ -264,7 +230,7 @@ public class Command implements CommandExecutor {
                                 .color(NamedTextColor.RED));
                     } else {
                         if (p.toString().equals(t.owner)) {
-                            sender.sendMessage(Component.text("You can't leave your team as a owner. Use delete instead.")
+                            sender.sendMessage(Component.text("Transfer ownership with /t transfer <member> before leaving your team.")
                                     .color(NamedTextColor.RED));
                         } else {
                             sender.sendMessage(Component.text("You left your team.")
@@ -272,9 +238,10 @@ public class Command implements CommandExecutor {
                             t.removeCanKick(p);
                             t.removeCanInvite(p);
                             t.removePlayer(p);
+                            plugin.saveTeams(sender);
                             t.getAudience().sendMessage(Component.text(sender.getName() + " has left your team.")
                                     .color(NamedTextColor.GREEN));
-                            ((Player) sender).playerListName(Component.text(sender.getName()).color(NamedTextColor.WHITE));
+                            plugin.refreshPlayerListName((Player) sender);
                             plugin.getToggledTeamChat().remove(p);
                         }
                     }
@@ -339,6 +306,7 @@ public class Command implements CommandExecutor {
                                             Bukkit.getPlayer(p).sendMessage(Component.text("You can invite people to the team.")
                                                     .color(NamedTextColor.GREEN));
                                             t.setCanInvite(p);
+                                            plugin.saveTeams(sender);
                                         }
                                     } else if (args[2].equals("kick")) {
                                         if (t.playerCanKick(p)) {
@@ -350,6 +318,7 @@ public class Command implements CommandExecutor {
                                             Bukkit.getPlayer(p).sendMessage(Component.text("You can kick people from the team.")
                                                     .color(NamedTextColor.GREEN));
                                             t.setCanKick(p);
+                                            plugin.saveTeams(sender);
                                         }
                                     }
                                 } else if (args[1].equals("remove")) {
@@ -363,6 +332,7 @@ public class Command implements CommandExecutor {
                                             Bukkit.getPlayer(p).sendMessage(Component.text("You can no longer invite people to the team.")
                                                     .color(NamedTextColor.GREEN));
                                             t.removeCanInvite(p);
+                                            plugin.saveTeams(sender);
                                         }
                                     } else if (args[2].equals("kick")) {
                                         if (!t.playerCanKick(p)) {
@@ -374,6 +344,7 @@ public class Command implements CommandExecutor {
                                             Bukkit.getPlayer(p).sendMessage(Component.text("You can no longer kick people from the team.")
                                                     .color(NamedTextColor.GREEN));
                                             t.removeCanKick(p);
+                                            plugin.saveTeams(sender);
                                         }
                                     }
                                 }
@@ -405,6 +376,8 @@ public class Command implements CommandExecutor {
                             sender.sendMessage(Component.text("You forcefully disbanded " + args[1] + '.')
                                     .color(NamedTextColor.GREEN));
                             teamList.remove(t);
+                            plugin.saveTeams(sender);
+                            plugin.refreshTeamListNames(t);
                         }
                     }
                     return true;
@@ -432,19 +405,8 @@ public class Command implements CommandExecutor {
                                     .color(NamedTextColor.RED));
                         } else {
                             t.color = Long.decode(args[1]);
-                            String team = "[" + t.name + "] ";
-
-                            int color = (int) t.color;
-
-                            ((Player) sender).playerListName(Component.text(team + sender.getName()).color(TextColor.color(color)));
-
-                            t.players.forEach(m -> {
-                                var player = Bukkit.getPlayer(UUID.fromString(m));
-                                if (player != null && player.isOnline()) {
-
-                                    player.playerListName(Component.text(team + player.getName()).color(TextColor.color(color)));
-                                }
-                            });
+                            plugin.saveTeams(sender);
+                            plugin.refreshTeamListNames(t);
                         }
                     }
                     return true;
@@ -468,10 +430,7 @@ public class Command implements CommandExecutor {
                     var message = Component.text(msg.toString());
 
                     if (toggled.contains(p)) {
-                        var event = new AsyncPlayerChatEvent(false, Objects.requireNonNull(((Player) sender).getPlayer()), msg.toString(), Set.copyOf(sender.getServer().getOnlinePlayers()));
-                        event.setFormat("awoo<%1$s> %2$s");
-                        Bukkit.getPluginManager().callEvent(event);
-                        Audience.audience(sender.getServer().getOnlinePlayers()).sendMessage(SMPTeams.getInstance().createPublicMessage(t, (Player) sender, message));
+                        plugin.sendPublicChat(t, (Player) sender, message, sender.getServer().getOnlinePlayers());
                     }
                     else
                         t.getAudience().sendMessage(SMPTeams.getInstance().createTeamMessage(t, (Player) sender, message));
@@ -495,6 +454,89 @@ public class Command implements CommandExecutor {
         return true;
     }
 
+    private boolean kickMember(Player sender, String[] args) {
+        UUID senderId = sender.getUniqueId();
+        Teams team = plugin.getPlayerTeam(senderId);
+        if (nullOrNoPerms(sender, senderId, team, false, true)) {
+            return true;
+        }
+        if (args.length != 2) {
+            sender.sendMessage(Component.text("Usage: /t kick <member>", NamedTextColor.RED));
+            return true;
+        }
+
+        UUID target = findMember(team, args[1]);
+        if (target == null) {
+            sender.sendMessage(Component.text("No team member matches that name or UUID.", NamedTextColor.RED));
+        } else if (target.equals(senderId)) {
+            sender.sendMessage(Component.text("Use /t leave to leave your own team.", NamedTextColor.RED));
+        } else if (team.owner.equals(target.toString())) {
+            sender.sendMessage(Component.text("You can't kick the owner.", NamedTextColor.RED));
+        } else {
+            var name = memberName(target);
+            team.removeCanKick(target);
+            team.removeCanInvite(target);
+            team.removePlayer(target);
+            plugin.getToggledTeamChat().remove(target);
+            plugin.saveTeams(sender);
+            team.getAudience().sendMessage(Component.text(name + " has been kicked from the team.", NamedTextColor.GREEN));
+            var online = Bukkit.getPlayer(target);
+            if (online != null) {
+                online.sendMessage(Component.text("You have been kicked from " + team.name + ".", NamedTextColor.YELLOW));
+                plugin.refreshPlayerListName(online);
+            }
+        }
+        return true;
+    }
+
+    private boolean transferOwnership(Player sender, String[] args) {
+        UUID senderId = sender.getUniqueId();
+        Teams team = plugin.getPlayerTeam(senderId);
+        if (nullOrNoPerms(sender, senderId, team, false, false)) {
+            return true;
+        }
+        if (args.length != 2) {
+            sender.sendMessage(Component.text("Usage: /t transfer <member>", NamedTextColor.RED));
+            return true;
+        }
+
+        UUID successor = findMember(team, args[1]);
+        if (successor == null || successor.equals(senderId)) {
+            sender.sendMessage(Component.text("Choose another member of your team.", NamedTextColor.RED));
+            return true;
+        }
+
+        team.transferOwnership(successor);
+        plugin.saveTeams(sender);
+        team.getAudience().sendMessage(Component.text(memberName(successor) + " now owns " + team.name + ".", NamedTextColor.GREEN));
+        return true;
+    }
+
+    @Nullable
+    private UUID findMember(Teams team, String nameOrId) {
+        try {
+            UUID id = UUID.fromString(nameOrId);
+            return team.containsPlayer(id) ? id : null;
+        } catch (IllegalArgumentException notUuid) {
+            // Search the existing roster by profile name below.
+        }
+        UUID owner = UUID.fromString(team.owner);
+        if (memberName(owner).equalsIgnoreCase(nameOrId)) {
+            return owner;
+        }
+        for (String member : team.getPlayers()) {
+            UUID id = UUID.fromString(member);
+            if (memberName(id).equalsIgnoreCase(nameOrId)) {
+                return id;
+            }
+        }
+        return null;
+    }
+
+    static String memberName(UUID id) {
+        return Objects.requireNonNullElse(Bukkit.getOfflinePlayer(id).getName(), id.toString());
+    }
+
     private boolean nullOrNoPerms(@NotNull CommandSender sender, UUID o, Teams t, boolean invite, boolean kick) {
         if (t == null) {
             sender.sendMessage(Component.text(notTeam)
@@ -516,6 +558,24 @@ public class Command implements CommandExecutor {
             }
         }
         return false;
+    }
+
+    static Component inviteMessage(Teams team) {
+        return Component.text("You have been invited to " + team.name + ". ", NamedTextColor.GREEN)
+                .append(Component.text("[Accept]", NamedTextColor.GREEN)
+                        .clickEvent(ClickEvent.runCommand("/smpteams join " + team.name)))
+                .append(Component.space())
+                .append(Component.text("[Decline]", NamedTextColor.RED)
+                        .clickEvent(ClickEvent.runCommand("/smpteams decline " + team.name)));
+    }
+
+    private Teams findTeam(String name) {
+        for (Teams team : plugin.getTeamsList()) {
+            if (team.name.equalsIgnoreCase(name)) {
+                return team;
+            }
+        }
+        return null;
     }
 
     private boolean announceNoPerms(@NotNull CommandSender sender) {
